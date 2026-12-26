@@ -21,16 +21,26 @@
 
 /* ---------- Workload: change the processes here ---------- */
 
+/* The race test in test.sh builds with a different value. */
+#ifndef FILECOPY_BURST_MS
+#define FILECOPY_BURST_MS 30
+#endif
+
 struct config {
 	const char *name;
 	int arrival_ms;
-	int burst_ms;
+	int burst_ms;		/* CPU time of one burst */
+	int wait_min_ms;	/* I/O wait after each burst, except the last */
+	int wait_max_ms;
+	int bursts;
 };
 
 static const struct config CONFIG[] = {
-	/* name       arrival  burst */
-	{ "compile",        0,  2500 },
-	{ "encode",       200,  2000 },
+	/* name       arrival  burst              wait min, max  bursts */
+	{ "compile",        0, 2500,                    0,   0,       1 },
+	{ "encode",       200, 2000,                    0,   0,       1 },
+	{ "filecopy",     100, FILECOPY_BURST_MS,      50,  50,       8 },
+	{ "editor",       300, 5,                     200, 400,      10 },
 };
 
 #define PROCESS_COUNT ((int)(sizeof(CONFIG) / sizeof(CONFIG[0])))
@@ -40,11 +50,13 @@ static const struct config CONFIG[] = {
 struct options {
 	int quantum_ms;
 	int tick_ms;
+	int seed;
 };
 
 static struct options options = {
 	.quantum_ms = 100,
 	.tick_ms = 10,
+	.seed = 42,
 };
 
 /* ---------- Scheduler data ---------- */
@@ -62,10 +74,13 @@ static int alive_count = PROCESS_COUNT;
 
 static int running = -1;	/* index of the RUNNING process, -1 = CPU is free */
 static int running_ticks;	/* ticks of the current quantum */
+static int races_handled;	/* see preempt_running() */
+static bool child_failed;	/* then our own exit code is not 0 */
 static double start_ms;		/* clock value when the simulation started */
 
 /* The signal handlers only set these flags. The main loop does the work. */
 static volatile sig_atomic_t got_sigint;
+static volatile sig_atomic_t got_sigusr1;	/* PID of the sender, 0 = none */
 static volatile sig_atomic_t got_sigchld;
 static volatile sig_atomic_t got_sigalrm;
 
@@ -101,6 +116,15 @@ static double clock_ms(clockid_t clock)
 
 	clock_gettime(clock, &t);
 	return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
+static void sleep_ms(int ms)
+{
+	struct timespec left = { ms / 1000, ms % 1000 * 1000000L };
+
+	/* After an interruption, sleep for the time that is left. */
+	while (nanosleep(&left, &left) < 0 && errno == EINTR)
+		;
 }
 
 /* Milliseconds since the simulation started. */
@@ -153,6 +177,13 @@ static void on_sigint(int signo)
 	got_sigint = 1;
 }
 
+static void on_sigusr1(int signo, siginfo_t *info, void *context)
+{
+	(void)signo;
+	(void)context;
+	got_sigusr1 = info->si_pid;
+}
+
 static void on_sigchld(int signo)
 {
 	(void)signo;
@@ -174,6 +205,19 @@ static void install_handler(int signo, void (*handler)(int))
 		die("sigaction");
 }
 
+/* SA_SIGINFO gives the handler the PID of the child that sent SIGUSR1. */
+static void install_sigusr1_handler(void)
+{
+	struct sigaction action = {
+		.sa_sigaction = on_sigusr1,
+		.sa_flags = SA_SIGINFO,
+	};
+
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGUSR1, &action, NULL) < 0)
+		die("sigaction");
+}
+
 /*
  * Block our signals before fork(). They can then arrive only inside
  * sigsuspend(), so no signal is lost between a flag check and the sleep.
@@ -185,6 +229,7 @@ static void setup_signals(void)
 	install_handler(SIGINT, on_sigint);
 	install_handler(SIGCHLD, on_sigchld);
 	install_handler(SIGALRM, on_sigalrm);
+	install_sigusr1_handler();
 
 	sigemptyset(&blocked);
 	sigaddset(&blocked, SIGINT);
@@ -235,14 +280,27 @@ static void reset_child_signals(void)
 {
 	signal(SIGCHLD, SIG_DFL);
 	signal(SIGALRM, SIG_DFL);
+	signal(SIGUSR1, SIG_DFL);
 	/* Ctrl+C goes to all processes. Only the parent must react to it. */
 	signal(SIGINT, SIG_IGN);
 	if (sigprocmask(SIG_SETMASK, &old_mask, NULL) < 0)
 		child_die("sigprocmask");
 }
 
-static void run_child(const struct config *c)
+/* The simulated I/O: the child sleeps, so it does not need the CPU. */
+static void wait_for_io(const struct config *c, unsigned int *seed)
 {
+	int range = c->wait_max_ms - c->wait_min_ms + 1;
+
+	sleep_ms(c->wait_min_ms + rand_r(seed) % range);
+}
+
+static void run_child(int i)
+{
+	const struct config *c = &CONFIG[i];
+	/* Each process has its own seed, so each run has the same waits. */
+	unsigned int seed = options.seed + i;
+
 	/* If the parent is killed, the kernel kills this child too. */
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0)
 		child_die("prctl");
@@ -252,6 +310,13 @@ static void run_child(const struct config *c)
 
 	raise(SIGSTOP);		/* wait for the first dispatch */
 	cpu_burst(c->burst_ms);
+	for (int burst = 1; burst < c->bursts; burst++) {
+		if (kill(parent_pid, SIGUSR1) < 0)	/* "I start I/O" */
+			child_die("kill SIGUSR1");
+		wait_for_io(c, &seed);
+		raise(SIGSTOP);		/* "I/O is done", wait for the CPU */
+		cpu_burst(c->burst_ms);
+	}
 	_exit(EXIT_SUCCESS);
 }
 
@@ -269,7 +334,7 @@ static void create_process(int i)
 	if (p->pid < 0)
 		die("fork");
 	if (p->pid == 0)
-		run_child(&CONFIG[i]);
+		run_child(i);
 
 	if (waitpid(p->pid, &status, WUNTRACED) < 0)
 		die("waitpid");
@@ -289,8 +354,20 @@ static void make_ready(int i)
 	queue_push(i);
 }
 
-static void terminate(int i, double now)
+static void make_waiting(int i)
 {
+	running = -1;
+	processes[i].state = WAITING;
+	log_event(now_ms(), "BLOCK", i, "RUNNING -> WAITING (I/O)");
+}
+
+/* status is the value from waitpid(). */
+static void terminate(int i, int status, double now)
+{
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_SUCCESS) {
+		fprintf(stderr, "rr_sim: %s failed\n", CONFIG[i].name);
+		child_failed = true;
+	}
 	if (running == i)
 		running = -1;
 	processes[i].state = TERMINATED;
@@ -324,13 +401,37 @@ static void dispatch_next(void)
 		die("kill SIGCONT");
 }
 
-/* Take the CPU away from the running process. */
+/*
+ * Take a SIGUSR1 that already arrived but is still blocked.
+ * Returns true if there was one.
+ */
+static bool take_pending_sigusr1(void)
+{
+	const struct timespec no_wait = { 0, 0 };
+	sigset_t set;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	return sigtimedwait(&set, NULL, &no_wait) == SIGUSR1;
+}
+
+/*
+ * Take the CPU away from the running process.
+ *
+ * Race: the process can send SIGUSR1 ("I start I/O") at the same moment.
+ * It must then become WAITING and not READY, or the simulation can hang.
+ * So we first stop it. After that it cannot send a new signal, and the
+ * check for a SIGUSR1 gives a final answer.
+ */
 static void preempt_running(void)
 {
 	int i = running;
 	pid_t pid = processes[i].pid;
 	int status;
 
+#ifdef TEST_PREEMPT_DELAY_MS
+	sleep_ms(TEST_PREEMPT_DELAY_MS);	/* only in the race test */
+#endif
 	if (kill(pid, SIGSTOP) < 0)
 		die("kill SIGSTOP");
 	if (waitpid(pid, &status, WUNTRACED) < 0)
@@ -338,7 +439,16 @@ static void preempt_running(void)
 
 	/* The process can exit just before SIGSTOP reaches it. */
 	if (!WIFSTOPPED(status)) {
-		terminate(i, now_ms());
+		terminate(i, status, now_ms());
+		return;
+	}
+
+	if (take_pending_sigusr1()) {
+		races_handled++;
+		make_waiting(i);
+		/* Our SIGSTOP also stopped its I/O. Let the I/O continue. */
+		if (kill(pid, SIGCONT) < 0)
+			die("kill SIGCONT");
 		return;
 	}
 
@@ -364,6 +474,29 @@ static int find_process(pid_t pid)
 	return -1;
 }
 
+static void handle_sigusr1(pid_t pid)
+{
+	int i = find_process(pid);
+
+	if (i != -1 && i == running)
+		make_waiting(i);
+}
+
+/* A child stopped itself, because its I/O is done. */
+static void handle_io_done(int i)
+{
+	/* Very short I/O: its SIGUSR1 came after we checked the flags. */
+	if (i == running) {
+		take_pending_sigusr1();
+		make_waiting(i);
+	}
+
+	if (processes[i].state == WAITING) {
+		make_ready(i);
+		log_event(now_ms(), "IO-DONE", i, "WAITING -> READY");
+	}
+}
+
 static void handle_sigchld(void)
 {
 	pid_t pid;
@@ -373,8 +506,12 @@ static void handle_sigchld(void)
 	while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED)) > 0) {
 		int i = find_process(pid);
 
-		if (i != -1 && !WIFSTOPPED(status))
-			terminate(i, now_ms());
+		if (i == -1)
+			continue;
+		if (WIFSTOPPED(status))
+			handle_io_done(i);
+		else
+			terminate(i, status, now_ms());
 	}
 	if (pid < 0 && errno != ECHILD)
 		die("waitpid");
@@ -418,6 +555,12 @@ static void run_scheduler(void)
 
 		if (got_sigint)
 			handle_sigint();
+		if (got_sigusr1) {
+			pid_t pid = got_sigusr1;
+
+			got_sigusr1 = 0;
+			handle_sigusr1(pid);
+		}
 		if (got_sigchld) {
 			got_sigchld = 0;
 			handle_sigchld();
@@ -438,6 +581,7 @@ static void print_usage(FILE *out)
 		"Usage: ./rr_sim [options]\n"
 		"  --quantum=MS     time slice, a multiple of the tick (default 100)\n"
 		"  --tick=MS        timer period (default 10)\n"
+		"  --seed=N         seed for the random waits (default 42)\n"
 		"  --help           print this text\n");
 }
 
@@ -466,6 +610,7 @@ static void parse_options(int argc, char **argv)
 	static const struct option LONG_OPTIONS[] = {
 		{ "quantum", required_argument, NULL, 'q' },
 		{ "tick",    required_argument, NULL, 't' },
+		{ "seed",    required_argument, NULL, 's' },
 		{ "help",    no_argument,       NULL, 'h' },
 		{ NULL, 0, NULL, 0 }
 	};
@@ -480,6 +625,10 @@ static void parse_options(int argc, char **argv)
 		case 't':
 			options.tick_ms = parse_number(optarg, 1,
 				"--tick must be a number from 1 to 1000000");
+			break;
+		case 's':
+			options.seed = parse_number(optarg, 0,
+				"--seed must be a number from 0 to 1000000");
 			break;
 		case 'h':
 			print_usage(stdout);
@@ -509,6 +658,7 @@ int main(int argc, char **argv)
 	start_timer();
 	run_scheduler();
 
+	printf("\nPreemption races handled: %d\n", races_handled);
 	cleanup();
-	return EXIT_SUCCESS;
+	return child_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
