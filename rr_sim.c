@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/prctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -51,6 +52,7 @@ struct options {
 	int quantum_ms;
 	int tick_ms;
 	int seed;
+	const char *csv_file;	/* NULL = no CSV output */
 };
 
 static struct options options = {
@@ -66,6 +68,16 @@ enum state { NEW, READY, RUNNING, WAITING, TERMINATED };
 struct process {
 	pid_t pid;
 	enum state state;
+
+	/* Measurements. All times are in ms since the start. */
+	double ready_since;
+	double first_run;	/* -1 = did not run yet */
+	double finish;
+	double waiting_total;	/* time in READY */
+	bool woke_up;		/* became READY after an I/O wait */
+	double delay_total;	/* time from wake-up to RUNNING */
+	double delay_max;
+	int delay_count;
 };
 
 static struct process processes[PROCESS_COUNT];
@@ -75,6 +87,8 @@ static int alive_count = PROCESS_COUNT;
 static int running = -1;	/* index of the RUNNING process, -1 = CPU is free */
 static int running_ticks;	/* ticks of the current quantum */
 static int races_handled;	/* see preempt_running() */
+static int context_switches;
+static int last_dispatched = -1;
 static bool child_failed;	/* then our own exit code is not 0 */
 static double start_ms;		/* clock value when the simulation started */
 
@@ -86,6 +100,17 @@ static volatile sig_atomic_t got_sigalrm;
 
 static sigset_t old_mask;	/* signal mask before we blocked our signals */
 static sigset_t wait_mask;	/* mask for sigsuspend(): our signals can arrive */
+
+/* One bar of the Gantt chart. */
+struct segment {
+	int process;
+	double start;
+	double end;
+};
+
+static struct segment *segments;
+static int segment_count;
+static int segment_capacity;
 
 /* ---------- Ready queue: a circular FIFO ---------- */
 
@@ -327,6 +352,8 @@ static void create_process(int i)
 	struct process *p = &processes[i];
 	int status;
 
+	p->first_run = -1;
+
 	/* Else the child gets a copy of the text that is not printed yet. */
 	fflush(stdout);
 
@@ -348,29 +375,53 @@ static void create_process(int i)
 
 /* ---------- State changes ---------- */
 
-static void make_ready(int i)
+static void start_segment(int i, double now)
+{
+	if (segment_count == segment_capacity) {
+		segment_capacity = segment_capacity ? segment_capacity * 2 : 64;
+		segments = realloc(segments, segment_capacity * sizeof(*segments));
+		if (!segments)
+			die("realloc");
+	}
+	segments[segment_count++] = (struct segment){ i, now, now };
+}
+
+/* The running process stops using the CPU. */
+static void free_cpu(double now)
+{
+	segments[segment_count - 1].end = now;
+	running = -1;
+}
+
+static void make_ready(int i, double now)
 {
 	processes[i].state = READY;
+	processes[i].ready_since = now;
 	queue_push(i);
 }
 
 static void make_waiting(int i)
 {
-	running = -1;
+	double now = now_ms();
+
+	free_cpu(now);
 	processes[i].state = WAITING;
-	log_event(now_ms(), "BLOCK", i, "RUNNING -> WAITING (I/O)");
+	log_event(now, "BLOCK", i, "RUNNING -> WAITING (I/O)");
 }
 
 /* status is the value from waitpid(). */
-static void terminate(int i, int status, double now)
+static void terminate(int i, int status)
 {
+	double now = now_ms();
+
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_SUCCESS) {
 		fprintf(stderr, "rr_sim: %s failed\n", CONFIG[i].name);
 		child_failed = true;
 	}
 	if (running == i)
-		running = -1;
+		free_cpu(now);
 	processes[i].state = TERMINATED;
+	processes[i].finish = now;
 	alive_count--;
 	log_event(now, "EXIT", i, "RUNNING -> TERMINATED");
 }
@@ -381,23 +432,50 @@ static void admit_arrivals(void)
 
 	for (int i = 0; i < PROCESS_COUNT; i++) {
 		if (processes[i].state == NEW && CONFIG[i].arrival_ms <= now) {
-			make_ready(i);
+			make_ready(i, now);
 			log_event(now, "ARRIVE", i, "NEW -> READY");
 		}
+	}
+}
+
+/* The process leaves the ready queue: how long was it there? */
+static void measure_dispatch(struct process *p, double now)
+{
+	double waited = now - p->ready_since;
+
+	p->waiting_total += waited;
+	if (p->first_run < 0)
+		p->first_run = now;
+	if (p->woke_up) {
+		p->woke_up = false;
+		p->delay_total += waited;
+		p->delay_count++;
+		if (waited > p->delay_max)
+			p->delay_max = waited;
 	}
 }
 
 /* If the CPU is free, give it to the head of the ready queue. */
 static void dispatch_next(void)
 {
+	double now = now_ms();
+	int i;
+
 	if (running != -1 || queue_count == 0)
 		return;
 
-	running = queue_pop();
+	i = queue_pop();
+	running = i;
 	running_ticks = 0;
-	processes[running].state = RUNNING;
-	log_event(now_ms(), "DISPATCH", running, "READY -> RUNNING");
-	if (kill(processes[running].pid, SIGCONT) < 0)
+	if (last_dispatched != -1 && last_dispatched != i)
+		context_switches++;
+	last_dispatched = i;
+
+	measure_dispatch(&processes[i], now);
+	processes[i].state = RUNNING;
+	start_segment(i, now);
+	log_event(now, "DISPATCH", i, "READY -> RUNNING");
+	if (kill(processes[i].pid, SIGCONT) < 0)
 		die("kill SIGCONT");
 }
 
@@ -428,6 +506,7 @@ static void preempt_running(void)
 	int i = running;
 	pid_t pid = processes[i].pid;
 	int status;
+	double now;
 
 #ifdef TEST_PREEMPT_DELAY_MS
 	sleep_ms(TEST_PREEMPT_DELAY_MS);	/* only in the race test */
@@ -439,7 +518,7 @@ static void preempt_running(void)
 
 	/* The process can exit just before SIGSTOP reaches it. */
 	if (!WIFSTOPPED(status)) {
-		terminate(i, status, now_ms());
+		terminate(i, status);
 		return;
 	}
 
@@ -452,9 +531,10 @@ static void preempt_running(void)
 		return;
 	}
 
-	running = -1;
-	make_ready(i);
-	log_event(now_ms(), "PREEMPT", i, "RUNNING -> READY (quantum ended)");
+	now = now_ms();
+	free_cpu(now);
+	make_ready(i, now);
+	log_event(now, "PREEMPT", i, "RUNNING -> READY (quantum ended)");
 }
 
 /* ---------- Main loop: react to the signals ---------- */
@@ -485,6 +565,8 @@ static void handle_sigusr1(pid_t pid)
 /* A child stopped itself, because its I/O is done. */
 static void handle_io_done(int i)
 {
+	double now;
+
 	/* Very short I/O: its SIGUSR1 came after we checked the flags. */
 	if (i == running) {
 		take_pending_sigusr1();
@@ -492,8 +574,10 @@ static void handle_io_done(int i)
 	}
 
 	if (processes[i].state == WAITING) {
-		make_ready(i);
-		log_event(now_ms(), "IO-DONE", i, "WAITING -> READY");
+		now = now_ms();
+		make_ready(i, now);
+		processes[i].woke_up = true;
+		log_event(now, "IO-DONE", i, "WAITING -> READY");
 	}
 }
 
@@ -511,7 +595,7 @@ static void handle_sigchld(void)
 		if (WIFSTOPPED(status))
 			handle_io_done(i);
 		else
-			terminate(i, status, now_ms());
+			terminate(i, status);
 	}
 	if (pid < 0 && errno != ECHILD)
 		die("waitpid");
@@ -573,6 +657,137 @@ static void run_scheduler(void)
 	}
 }
 
+/* ---------- Results ---------- */
+
+struct summary {
+	double turnaround;	/* averages over all processes */
+	double waiting;
+	double response;
+	double cpu_util_pct;
+	double total;
+};
+
+static double average_delay(const struct process *p)
+{
+	return p->delay_count ? p->delay_total / p->delay_count : 0;
+}
+
+static struct summary summarize(double total)
+{
+	struct summary s = { .total = total };
+	double busy = 0;
+
+	for (int i = 0; i < PROCESS_COUNT; i++) {
+		const struct process *p = &processes[i];
+
+		s.turnaround += (p->finish - CONFIG[i].arrival_ms) / PROCESS_COUNT;
+		s.waiting += p->waiting_total / PROCESS_COUNT;
+		s.response += (p->first_run - CONFIG[i].arrival_ms) / PROCESS_COUNT;
+	}
+	for (int i = 0; i < segment_count; i++)
+		busy += segments[i].end - segments[i].start;
+	s.cpu_util_pct = 100 * busy / total;
+	return s;
+}
+
+/* Print "| name start-end " and begin a new line after about 100 characters. */
+static void print_bar(const char *name, double start, double end)
+{
+	static int column;
+	char text[64];
+	int length = snprintf(text, sizeof(text), "| %s %.0f-%.0f ",
+			      name, start, end);
+
+	if (column + length > 100) {
+		printf("|\n");
+		column = 0;
+	}
+	printf("%s", text);
+	column += length;
+}
+
+static void print_gantt(void)
+{
+	double previous_end = 0;
+
+	printf("\nGantt chart (ms):\n");
+	for (int i = 0; i < segment_count; i++) {
+		const struct segment *s = &segments[i];
+
+		/* A dispatch needs some microseconds. That is not idle time. */
+		if (s->start - previous_end >= 1)
+			print_bar("idle", previous_end, s->start);
+		print_bar(CONFIG[s->process].name, s->start, s->end);
+		previous_end = s->end;
+	}
+	printf("|\n");
+}
+
+static void print_results(const struct summary *s)
+{
+	double delay_total = 0;
+	double delay_max = 0;
+	int delay_count = 0;
+
+	printf("\nResults (ms):\n");
+	printf("%-10s %10s %10s %10s %14s %14s\n", "Process", "Turnaround",
+	       "Waiting", "Response", "Wake-up avg", "Wake-up max");
+	for (int i = 0; i < PROCESS_COUNT; i++) {
+		const struct process *p = &processes[i];
+
+		printf("%-10s %10.0f %10.0f %10.0f", CONFIG[i].name,
+		       p->finish - CONFIG[i].arrival_ms, p->waiting_total,
+		       p->first_run - CONFIG[i].arrival_ms);
+		if (p->delay_count > 0)
+			printf(" %14.0f %14.0f\n", average_delay(p), p->delay_max);
+		else
+			printf(" %14s %14s\n", "-", "-");
+
+		delay_total += p->delay_total;
+		delay_count += p->delay_count;
+		if (p->delay_max > delay_max)
+			delay_max = p->delay_max;
+	}
+	printf("%-10s %10.0f %10.0f %10.0f %14.0f %14.0f\n", "Average",
+	       s->turnaround, s->waiting, s->response,
+	       delay_count ? delay_total / delay_count : 0, delay_max);
+
+	printf("\nContext switches:         %d\n", context_switches);
+	printf("CPU utilization:          %.1f %%\n", s->cpu_util_pct);
+	printf("Total time:               %.0f ms\n", s->total);
+	printf("Preemption races handled: %d\n", races_handled);
+}
+
+static const struct process *find_editor(void)
+{
+	for (int i = 0; i < PROCESS_COUNT; i++)
+		if (strcmp(CONFIG[i].name, "editor") == 0)
+			return &processes[i];
+	return &processes[0];
+}
+
+/* Append one line, so that many runs can be compared in one file. */
+static void write_csv(const struct summary *s)
+{
+	const struct process *editor = find_editor();
+	FILE *file = fopen(options.csv_file, "a");
+
+	if (!file || fseek(file, 0, SEEK_END) < 0)
+		die(options.csv_file);
+	if (ftell(file) == 0)
+		fprintf(file, "mode,quantum_ms,tick_ms,seed,avg_turnaround_ms,"
+			"avg_waiting_ms,avg_response_ms,editor_delay_avg_ms,"
+			"editor_delay_max_ms,context_switches,cpu_util_pct,"
+			"total_ms\n");
+	fprintf(file, "%s,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f\n",
+		"sim", options.quantum_ms, options.tick_ms, options.seed,
+		s->turnaround, s->waiting, s->response,
+		average_delay(editor), editor->delay_max,
+		context_switches, s->cpu_util_pct, s->total);
+	if (fclose(file) != 0)
+		die(options.csv_file);
+}
+
 /* ---------- Command line ---------- */
 
 static void print_usage(FILE *out)
@@ -582,6 +797,7 @@ static void print_usage(FILE *out)
 		"  --quantum=MS     time slice, a multiple of the tick (default 100)\n"
 		"  --tick=MS        timer period (default 10)\n"
 		"  --seed=N         seed for the random waits (default 42)\n"
+		"  --csv=FILE       append one result line to FILE\n"
 		"  --help           print this text\n");
 }
 
@@ -611,6 +827,7 @@ static void parse_options(int argc, char **argv)
 		{ "quantum", required_argument, NULL, 'q' },
 		{ "tick",    required_argument, NULL, 't' },
 		{ "seed",    required_argument, NULL, 's' },
+		{ "csv",     required_argument, NULL, 'c' },
 		{ "help",    no_argument,       NULL, 'h' },
 		{ NULL, 0, NULL, 0 }
 	};
@@ -630,6 +847,9 @@ static void parse_options(int argc, char **argv)
 			options.seed = parse_number(optarg, 0,
 				"--seed must be a number from 0 to 1000000");
 			break;
+		case 'c':
+			options.csv_file = optarg;
+			break;
 		case 'h':
 			print_usage(stdout);
 			exit(EXIT_SUCCESS);
@@ -645,6 +865,8 @@ static void parse_options(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	struct summary summary;
+
 	parse_options(argc, argv);
 	setvbuf(stdout, NULL, _IOLBF, 0);	/* show each log line at once */
 	parent_pid = getpid();
@@ -658,7 +880,13 @@ int main(int argc, char **argv)
 	start_timer();
 	run_scheduler();
 
-	printf("\nPreemption races handled: %d\n", races_handled);
+	summary = summarize(now_ms());
+	print_gantt();
+	print_results(&summary);
+	if (options.csv_file)
+		write_csv(&summary);
+
 	cleanup();
+	free(segments);
 	return child_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
