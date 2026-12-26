@@ -7,6 +7,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -27,8 +29,12 @@
 #define FILECOPY_BURST_MS 30
 #endif
 
+/* What a process does in live mode while it waits. */
+enum io_type { NO_IO, FILE_IO, KEYBOARD_IO };
+
 struct config {
 	const char *name;
+	enum io_type io;
 	int arrival_ms;
 	int burst_ms;		/* CPU time of one burst */
 	int wait_min_ms;	/* I/O wait after each burst, except the last */
@@ -37,11 +43,11 @@ struct config {
 };
 
 static const struct config CONFIG[] = {
-	/* name       arrival  burst              wait min, max  bursts */
-	{ "compile",        0, 2500,                    0,   0,       1 },
-	{ "encode",       200, 2000,                    0,   0,       1 },
-	{ "filecopy",     100, FILECOPY_BURST_MS,      50,  50,       8 },
-	{ "editor",       300, 5,                     200, 400,      10 },
+	/* name      I/O          arrival  burst         wait min, max  bursts */
+	{ "compile",  NO_IO,             0, 2500,               0,   0,   1 },
+	{ "encode",   NO_IO,           200, 2000,               0,   0,   1 },
+	{ "filecopy", FILE_IO,         100, FILECOPY_BURST_MS, 50,  50,   8 },
+	{ "editor",   KEYBOARD_IO,     300, 5,                200, 400,  10 },
 };
 
 #define PROCESS_COUNT ((int)(sizeof(CONFIG) / sizeof(CONFIG[0])))
@@ -49,6 +55,7 @@ static const struct config CONFIG[] = {
 /* ---------- Command line options ---------- */
 
 struct options {
+	bool live;		/* live mode: real I/O instead of a sleep */
 	int quantum_ms;
 	int tick_ms;
 	int seed;
@@ -60,6 +67,15 @@ static struct options options = {
 	.tick_ms = 10,
 	.seed = 42,
 };
+
+/* ---------- Files for live mode ---------- */
+
+#define FIFO_PATH "/tmp/rr_input"
+/* In the current directory: /tmp can be in RAM, then fsync() does no disk work. */
+#define IO_FILE_PATH "rr_sim_io.tmp"
+#define IO_FILE_SIZE (1024 * 1024)
+
+static int fifo_fd = -1;	/* -1 = no FIFO, so nothing to remove */
 
 /* ---------- Scheduler data ---------- */
 
@@ -176,6 +192,12 @@ static void cleanup(void)
 			waitpid(p->pid, NULL, 0);
 			p->state = TERMINATED;
 		}
+	}
+	if (fifo_fd != -1) {
+		close(fifo_fd);
+		fifo_fd = -1;
+		unlink(FIFO_PATH);
+		unlink(IO_FILE_PATH);
 	}
 }
 
@@ -312,12 +334,52 @@ static void reset_child_signals(void)
 		child_die("sigprocmask");
 }
 
-/* The simulated I/O: the child sleeps, so it does not need the CPU. */
-static void wait_for_io(const struct config *c, unsigned int *seed)
+/* Simulated I/O: the child sleeps, so it does not need the CPU. */
+static void sleep_io(const struct config *c, unsigned int *seed)
 {
 	int range = c->wait_max_ms - c->wait_min_ms + 1;
 
 	sleep_ms(c->wait_min_ms + rand_r(seed) % range);
+}
+
+static void write_file(void)
+{
+	static char data[IO_FILE_SIZE];
+	size_t done = 0;
+	int fd = open(IO_FILE_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+	if (fd < 0)
+		child_die("open " IO_FILE_PATH);
+	while (done < sizeof(data)) {
+		ssize_t n = write(fd, data + done, sizeof(data) - done);
+
+		if (n < 0)
+			child_die("write " IO_FILE_PATH);
+		done += n;
+	}
+	/* Without fsync() the data can stay in RAM and there is no real wait. */
+	if (fsync(fd) < 0 || close(fd) < 0)
+		child_die("fsync " IO_FILE_PATH);
+}
+
+/* Read one byte at a time, so the next line stays in the FIFO. */
+static void read_line(void)
+{
+	char c = 0;
+
+	while (c != '\n')
+		if (read(fifo_fd, &c, 1) < 0 && errno != EINTR)
+			child_die("read " FIFO_PATH);
+}
+
+static void wait_for_io(const struct config *c, unsigned int *seed)
+{
+	if (!options.live)
+		sleep_io(c, seed);
+	else if (c->io == FILE_IO)
+		write_file();
+	else if (c->io == KEYBOARD_IO)
+		read_line();
 }
 
 static void run_child(int i)
@@ -346,6 +408,29 @@ static void run_child(int i)
 }
 
 /* ---------- Create the processes ---------- */
+
+static void setup_live_mode(void)
+{
+	if (unlink(FIFO_PATH) < 0 && errno != ENOENT)
+		die("remove old " FIFO_PATH);
+	if (mkfifo(FIFO_PATH, 0600) < 0)
+		die("mkfifo " FIFO_PATH);
+	/*
+	 * O_RDWR keeps one writer open during the full run. Without it, typed
+	 * data is lost when the user closes the other terminal.
+	 */
+	fifo_fd = open(FIFO_PATH, O_RDWR);
+	if (fifo_fd < 0) {
+		unlink(FIFO_PATH);
+		die("open " FIFO_PATH);
+	}
+
+	printf("Live mode. In a second terminal, run: cat > %s\n", FIFO_PATH);
+	for (int i = 0; i < PROCESS_COUNT; i++)
+		if (CONFIG[i].io == KEYBOARD_IO)
+			printf("Type %d lines there to finish the %s.\n\n",
+			       CONFIG[i].bursts - 1, CONFIG[i].name);
+}
 
 static void create_process(int i)
 {
@@ -780,7 +865,7 @@ static void write_csv(const struct summary *s)
 			"editor_delay_max_ms,context_switches,cpu_util_pct,"
 			"total_ms\n");
 	fprintf(file, "%s,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f\n",
-		"sim", options.quantum_ms, options.tick_ms, options.seed,
+		options.live ? "live" : "sim", options.quantum_ms, options.tick_ms, options.seed,
 		s->turnaround, s->waiting, s->response,
 		average_delay(editor), editor->delay_max,
 		context_switches, s->cpu_util_pct, s->total);
@@ -794,6 +879,7 @@ static void print_usage(FILE *out)
 {
 	fprintf(out,
 		"Usage: ./rr_sim [options]\n"
+		"  --mode=sim|live  sleep (sim) or real I/O (live) (default sim)\n"
 		"  --quantum=MS     time slice, a multiple of the tick (default 100)\n"
 		"  --tick=MS        timer period (default 10)\n"
 		"  --seed=N         seed for the random waits (default 42)\n"
@@ -824,6 +910,7 @@ static int parse_number(const char *text, int min, const char *message)
 static void parse_options(int argc, char **argv)
 {
 	static const struct option LONG_OPTIONS[] = {
+		{ "mode",    required_argument, NULL, 'm' },
 		{ "quantum", required_argument, NULL, 'q' },
 		{ "tick",    required_argument, NULL, 't' },
 		{ "seed",    required_argument, NULL, 's' },
@@ -835,6 +922,11 @@ static void parse_options(int argc, char **argv)
 
 	while ((option = getopt_long(argc, argv, "", LONG_OPTIONS, NULL)) != -1) {
 		switch (option) {
+		case 'm':
+			options.live = strcmp(optarg, "live") == 0;
+			if (!options.live && strcmp(optarg, "sim") != 0)
+				usage_error("--mode must be sim or live");
+			break;
 		case 'q':
 			options.quantum_ms = parse_number(optarg, 1,
 				"--quantum must be a number from 1 to 1000000");
@@ -871,6 +963,8 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);	/* show each log line at once */
 	parent_pid = getpid();
 	setup_signals();
+	if (options.live)
+		setup_live_mode();
 
 	for (int i = 0; i < PROCESS_COUNT; i++)
 		create_process(i);
