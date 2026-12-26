@@ -6,7 +6,10 @@ all: rr_sim
 rr_sim: rr_sim.c
 	$(CC) $(CFLAGS) -o $@ $<
 
-clean:
-	rm -f rr_sim
+test: all
+	bash test.sh
 
-.PHONY: all clean
+clean:
+	rm -f rr_sim rr_sim_race
+
+.PHONY: all clean test
