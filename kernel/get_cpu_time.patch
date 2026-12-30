@@ -1,0 +1,69 @@
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -1001,6 +1001,41 @@
+ 	return task_tgid_vnr(current);
+ }
+ 
++/*
++ * get_cpu_time - report the CPU time that a process has used
++ * @pid: process ID, or 0 for the calling process
++ * @utime_ns: where to store the user mode time, in nanoseconds
++ * @stime_ns: where to store the kernel mode time, in nanoseconds
++ */
++SYSCALL_DEFINE3(get_cpu_time, pid_t, pid, u64 __user *, utime_ns,
++		u64 __user *, stime_ns)
++{
++	struct task_struct *task;
++	u64 utime, stime;
++
++	if (pid < 0)
++		return -EINVAL;
++
++	/* RCU keeps the task valid while we look it up. */
++	rcu_read_lock();
++	task = pid ? find_task_by_vpid(pid) : current;
++	if (task)
++		get_task_struct(task);
++	rcu_read_unlock();
++
++	if (!task)
++		return -ESRCH;
++
++	thread_group_cputime_adjusted(task, &utime, &stime);
++	put_task_struct(task);
++
++	/* put_user() checks the user pointers. Never use *utime_ns directly. */
++	if (put_user(utime, utime_ns) || put_user(stime, stime_ns))
++		return -EFAULT;
++
++	return 0;
++}
++
+ /* Thread ID - the internal kernel "pid" */
+ SYSCALL_DEFINE0(gettid)
+ {
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -729,6 +729,8 @@
+ asmlinkage long sys_adjtimex(struct __kernel_timex __user *txc_p);
+ asmlinkage long sys_adjtimex_time32(struct old_timex32 __user *txc_p);
+ asmlinkage long sys_getpid(void);
++asmlinkage long sys_get_cpu_time(pid_t pid, u64 __user *utime_ns,
++				 u64 __user *stime_ns);
+ asmlinkage long sys_getppid(void);
+ asmlinkage long sys_getuid(void);
+ asmlinkage long sys_geteuid(void);
+--- a/arch/x86/entry/syscalls/syscall_64.tbl
++++ b/arch/x86/entry/syscalls/syscall_64.tbl
+@@ -441,3 +441,4 @@
+ 547	x32	pwritev2		compat_sys_pwritev64v2
+ # This is the end of the legacy x32 range.  Numbers 548 and above are
+ # not special and are not to be used for x32-specific syscalls.
++548	common	get_cpu_time		sys_get_cpu_time
+--- a/scripts/syscall.tbl
++++ b/scripts/syscall.tbl
+@@ -412,3 +412,4 @@
+ 469	common	file_setattr			sys_file_setattr
+ 470	common	listns				sys_listns
+ 471	common	rseq_slice_yield		sys_rseq_slice_yield
++548	common	get_cpu_time		sys_get_cpu_time
