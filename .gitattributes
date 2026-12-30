@@ -1,2 +1,3 @@
 # Linux scripts break with Windows line endings, so always use LF.
 * text=auto eol=lf
+*.pptx binary
