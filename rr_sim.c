@@ -10,10 +10,12 @@
 #include <getopt.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -61,6 +63,13 @@ static struct options options = {
 	.seed = 42,
 };
 
+/* ---------- Our own system call (see KERNEL_REQUIREMENTS.md) ---------- */
+
+/* The number of get_cpu_time in the system call table of our kernel. */
+#define GET_CPU_TIME_NUMBER 548
+
+static bool has_get_cpu_time;	/* false on a normal kernel */
+
 /* ---------- Scheduler data ---------- */
 
 enum state { NEW, READY, RUNNING, WAITING, TERMINATED };
@@ -78,6 +87,10 @@ struct process {
 	double delay_total;	/* time from wake-up to RUNNING */
 	double delay_max;
 	int delay_count;
+
+	/* CPU time in ms, reported by our system call. */
+	double kernel_user;
+	double kernel_system;
 };
 
 static struct process processes[PROCESS_COUNT];
@@ -345,6 +358,40 @@ static void run_child(int i)
 	_exit(EXIT_SUCCESS);
 }
 
+/* ---------- CPU time from the kernel ---------- */
+
+/* The C library does not know our system call, so we use its number. */
+static long get_cpu_time(pid_t pid, uint64_t *utime_ns, uint64_t *stime_ns)
+{
+	return syscall(GET_CPU_TIME_NUMBER, pid, utime_ns, stime_ns);
+}
+
+/* A normal kernel does not have our system call. Then work without it. */
+static void detect_get_cpu_time(void)
+{
+	uint64_t utime, stime;
+
+	if (get_cpu_time(0, &utime, &stime) == 0)
+		has_get_cpu_time = true;
+	else if (errno == ENOSYS)
+		printf("System call get_cpu_time is not available: "
+		       "no kernel results.\n");
+	else
+		die("get_cpu_time");
+}
+
+static void read_kernel_time(struct process *p)
+{
+	uint64_t utime, stime;
+
+	if (!has_get_cpu_time)
+		return;
+	if (get_cpu_time(p->pid, &utime, &stime) < 0)
+		die("get_cpu_time");
+	p->kernel_user = utime / 1e6;
+	p->kernel_system = stime / 1e6;
+}
+
 /* ---------- Create the processes ---------- */
 
 static void create_process(int i)
@@ -493,6 +540,37 @@ static bool take_pending_sigusr1(void)
 	return sigtimedwait(&set, NULL, &no_wait) == SIGUSR1;
 }
 
+static int find_process(pid_t pid)
+{
+	for (int i = 0; i < PROCESS_COUNT; i++)
+		if (processes[i].pid == pid)
+			return i;
+	return -1;
+}
+
+/*
+ * Like waitpid(), but read the CPU time of a child that exited first.
+ * After waitpid() reaps the child, its PID does not exist any more.
+ */
+static pid_t wait_for_child(idtype_t type, pid_t pid, int *status, int flags)
+{
+	siginfo_t info;
+	int i;
+
+	/* WNOWAIT: only look at the event, do not reap the child. */
+	info.si_pid = 0;	/* stays 0 if there is no event */
+	if (waitid(type, pid, &info, WEXITED | WSTOPPED | WNOWAIT | flags) < 0)
+		return -1;
+	if (info.si_pid == 0)
+		return 0;
+
+	i = find_process(info.si_pid);
+	if (i != -1 && info.si_code != CLD_STOPPED)
+		read_kernel_time(&processes[i]);
+
+	return waitpid(info.si_pid, status, WUNTRACED | flags);
+}
+
 /*
  * Take the CPU away from the running process.
  *
@@ -513,8 +591,8 @@ static void preempt_running(void)
 #endif
 	if (kill(pid, SIGSTOP) < 0)
 		die("kill SIGSTOP");
-	if (waitpid(pid, &status, WUNTRACED) < 0)
-		die("waitpid");
+	if (wait_for_child(P_PID, pid, &status, 0) < 0)
+		die("wait for child");
 
 	/* The process can exit just before SIGSTOP reaches it. */
 	if (!WIFSTOPPED(status)) {
@@ -544,14 +622,6 @@ static void handle_sigint(void)
 	cleanup();
 	printf("\nInterrupted: all child processes are stopped.\n");
 	exit(128 + SIGINT);
-}
-
-static int find_process(pid_t pid)
-{
-	for (int i = 0; i < PROCESS_COUNT; i++)
-		if (processes[i].pid == pid)
-			return i;
-	return -1;
 }
 
 static void handle_sigusr1(pid_t pid)
@@ -587,7 +657,7 @@ static void handle_sigchld(void)
 	int status;
 
 	/* Signals can merge: one SIGCHLD can stand for many children. */
-	while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED)) > 0) {
+	while ((pid = wait_for_child(P_ALL, 0, &status, WNOHANG)) > 0) {
 		int i = find_process(pid);
 
 		if (i == -1)
@@ -598,7 +668,7 @@ static void handle_sigchld(void)
 			terminate(i, status);
 	}
 	if (pid < 0 && errno != ECHILD)
-		die("waitpid");
+		die("wait for child");
 }
 
 static void handle_tick(void)
@@ -758,6 +828,40 @@ static void print_results(const struct summary *s)
 	printf("Preemption races handled: %d\n", races_handled);
 }
 
+/* Total time that process i was RUNNING, measured by the simulator. */
+static double running_time(int i)
+{
+	double total = 0;
+
+	for (int s = 0; s < segment_count; s++)
+		if (segments[s].process == i)
+			total += segments[s].end - segments[s].start;
+	return total;
+}
+
+/* Compare the CPU time from the kernel with our own measurement. */
+static void print_kernel_results(void)
+{
+	double sum = 0;
+
+	for (int i = 0; i < PROCESS_COUNT; i++)
+		sum += processes[i].kernel_user + processes[i].kernel_system;
+
+	printf("\nCPU time from the kernel, system call %d (ms):\n",
+	       GET_CPU_TIME_NUMBER);
+	printf("%-10s %12s %14s %13s %18s %10s\n", "Process", "Kernel user",
+	       "Kernel system", "Kernel total", "Simulator running",
+	       "CPU share");
+	for (int i = 0; i < PROCESS_COUNT; i++) {
+		const struct process *p = &processes[i];
+		double total = p->kernel_user + p->kernel_system;
+
+		printf("%-10s %12.0f %14.0f %13.0f %18.0f %8.1f %%\n",
+		       CONFIG[i].name, p->kernel_user, p->kernel_system, total,
+		       running_time(i), sum > 0 ? 100 * total / sum : 0);
+	}
+}
+
 static const struct process *find_editor(void)
 {
 	for (int i = 0; i < PROCESS_COUNT; i++)
@@ -871,6 +975,7 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);	/* show each log line at once */
 	parent_pid = getpid();
 	setup_signals();
+	detect_get_cpu_time();
 
 	for (int i = 0; i < PROCESS_COUNT; i++)
 		create_process(i);
@@ -883,6 +988,8 @@ int main(int argc, char **argv)
 	summary = summarize(now_ms());
 	print_gantt();
 	print_results(&summary);
+	if (has_get_cpu_time)
+		print_kernel_results();
 	if (options.csv_file)
 		write_csv(&summary);
 
