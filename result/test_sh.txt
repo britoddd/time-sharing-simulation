@@ -1,0 +1,38 @@
+Kernel: 7.0.14-rr
+Two runs of ./test.sh. Check 4 compares real timing, so short pauses of the VM can make it fail.
+
+=== Run 1 ===
+PASS  1. build has zero warnings
+PASS  2. quantum 20: exit code 0, 4 processes TERMINATED
+PASS  2. quantum 100: exit code 0, 4 processes TERMINATED
+PASS  2. quantum 500: exit code 0, 4 processes TERMINATED
+PASS  5. nothing is left after a normal exit
+PASS  3. context switches go down: 208 > 60 > 20
+PASS  3. editor delay goes up: 39.7 < 146.3 < 261.9 ms
+FAIL  4. same seed, waiting time within 5%: 1737.8 and 1863.2 ms
+PASS  5. SIGINT gives exit code 130 (got 130)
+PASS  5. nothing is left after SIGINT
+PASS  6. no child stays alive after SIGKILL (had 4)
+PASS  7. race test ends without a hang (exit code 0)
+PASS  7. races handled: 5
+PASS  7. the normal build does not contain the delay
+
+Some checks FAILED.
+
+=== Run 2 ===
+PASS  1. build has zero warnings
+PASS  2. quantum 20: exit code 0, 4 processes TERMINATED
+PASS  2. quantum 100: exit code 0, 4 processes TERMINATED
+PASS  2. quantum 500: exit code 0, 4 processes TERMINATED
+PASS  5. nothing is left after a normal exit
+PASS  3. context switches go down: 226 > 59 > 20
+PASS  3. editor delay goes up: 38.8 < 158.1 < 267.4 ms
+PASS  4. same seed, waiting time within 5%: 1766.1 and 1745.4 ms
+PASS  5. SIGINT gives exit code 130 (got 130)
+PASS  5. nothing is left after SIGINT
+PASS  6. no child stays alive after SIGKILL (had 4)
+PASS  7. race test ends without a hang (exit code 0)
+PASS  7. races handled: 6
+PASS  7. the normal build does not contain the delay
+
+All checks passed.

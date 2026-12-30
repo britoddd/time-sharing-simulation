@@ -1,0 +1,4 @@
+quantum_ms,tick_ms,seed,avg_turnaround_ms,avg_waiting_ms,avg_response_ms,editor_delay_avg_ms,editor_delay_max_ms,context_switches,cpu_util_pct,total_ms
+20,10,42,3374.4,1375.6,14.3,31.1,40.4,234,99.3,4856.1
+100,10,42,3873.9,1881.8,127.0,142.0,190.1,60,99.8,4820.1
+500,10,42,4978.5,2980.1,400.7,271.5,875.2,20,74.5,6452.3

@@ -2,3 +2,4 @@
 /rr_sim_race
 /test_syscall
 *.csv
+!/result/results.csv

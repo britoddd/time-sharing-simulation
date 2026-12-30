@@ -1,0 +1,107 @@
+Kernel: 7.0.14-rr
+Command: taskset -c 0 ./rr_sim --quantum=500
+
+[   0 ms] ARRIVE    compile   NEW -> READY
+[   0 ms] DISPATCH  compile   READY -> RUNNING
+[ 105 ms] ARRIVE    filecopy  NEW -> READY
+[ 209 ms] ARRIVE    encode    NEW -> READY
+[ 303 ms] ARRIVE    editor    NEW -> READY
+[ 501 ms] PREEMPT   compile   RUNNING -> READY (quantum ended)
+[ 501 ms] DISPATCH  filecopy  READY -> RUNNING
+[ 531 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[ 531 ms] DISPATCH  encode    READY -> RUNNING
+[ 583 ms] IO-DONE   filecopy  WAITING -> READY
+[1170 ms] PREEMPT   encode    RUNNING -> READY (quantum ended)
+[1170 ms] DISPATCH  editor    READY -> RUNNING
+[1175 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[1176 ms] DISPATCH  compile   READY -> RUNNING
+[1437 ms] IO-DONE   editor    WAITING -> READY
+[1781 ms] PREEMPT   compile   RUNNING -> READY (quantum ended)
+[1781 ms] DISPATCH  filecopy  READY -> RUNNING
+[1812 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[1812 ms] DISPATCH  encode    READY -> RUNNING
+[1865 ms] IO-DONE   filecopy  WAITING -> READY
+[2312 ms] PREEMPT   encode    RUNNING -> READY (quantum ended)
+[2312 ms] DISPATCH  editor    READY -> RUNNING
+[2318 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[2318 ms] DISPATCH  compile   READY -> RUNNING
+[2610 ms] IO-DONE   editor    WAITING -> READY
+[2911 ms] PREEMPT   compile   RUNNING -> READY (quantum ended)
+[2911 ms] DISPATCH  filecopy  READY -> RUNNING
+[2941 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[2941 ms] DISPATCH  encode    READY -> RUNNING
+[2996 ms] IO-DONE   filecopy  WAITING -> READY
+[3462 ms] PREEMPT   encode    RUNNING -> READY (quantum ended)
+[3462 ms] DISPATCH  editor    READY -> RUNNING
+[3468 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[3468 ms] DISPATCH  compile   READY -> RUNNING
+[3747 ms] IO-DONE   editor    WAITING -> READY
+[4083 ms] PREEMPT   compile   RUNNING -> READY (quantum ended)
+[4084 ms] DISPATCH  filecopy  READY -> RUNNING
+[4114 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[4114 ms] DISPATCH  encode    READY -> RUNNING
+[4177 ms] IO-DONE   filecopy  WAITING -> READY
+[4462 ms] EXIT      encode    RUNNING -> TERMINATED
+[4462 ms] DISPATCH  editor    READY -> RUNNING
+[4467 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[4467 ms] DISPATCH  compile   READY -> RUNNING
+[4660 ms] EXIT      compile   RUNNING -> TERMINATED
+[4660 ms] DISPATCH  filecopy  READY -> RUNNING
+[4690 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[4743 ms] IO-DONE   filecopy  WAITING -> READY
+[4743 ms] DISPATCH  filecopy  READY -> RUNNING
+[4773 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[4824 ms] IO-DONE   filecopy  WAITING -> READY
+[4824 ms] DISPATCH  filecopy  READY -> RUNNING
+[4855 ms] BLOCK     filecopy  RUNNING -> WAITING (I/O)
+[4873 ms] IO-DONE   editor    WAITING -> READY
+[4873 ms] DISPATCH  editor    READY -> RUNNING
+[4878 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[4910 ms] IO-DONE   filecopy  WAITING -> READY
+[4910 ms] DISPATCH  filecopy  READY -> RUNNING
+[4940 ms] EXIT      filecopy  RUNNING -> TERMINATED
+[5119 ms] IO-DONE   editor    WAITING -> READY
+[5119 ms] DISPATCH  editor    READY -> RUNNING
+[5124 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[5475 ms] IO-DONE   editor    WAITING -> READY
+[5475 ms] DISPATCH  editor    READY -> RUNNING
+[5480 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[5837 ms] IO-DONE   editor    WAITING -> READY
+[5837 ms] DISPATCH  editor    READY -> RUNNING
+[5842 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[6186 ms] IO-DONE   editor    WAITING -> READY
+[6186 ms] DISPATCH  editor    READY -> RUNNING
+[6191 ms] BLOCK     editor    RUNNING -> WAITING (I/O)
+[6447 ms] IO-DONE   editor    WAITING -> READY
+[6447 ms] DISPATCH  editor    READY -> RUNNING
+[6452 ms] EXIT      editor    RUNNING -> TERMINATED
+
+Gantt chart (ms):
+| compile 0-501 | filecopy 501-531 | encode 531-1170 | editor 1170-1175 | compile 1176-1781 |
+| filecopy 1781-1812 | encode 1812-2312 | editor 2312-2318 | compile 2318-2911 | filecopy 2911-2941 |
+| encode 2941-3462 | editor 3462-3468 | compile 3468-4083 | filecopy 4084-4114 | encode 4114-4462 |
+| editor 4462-4467 | compile 4467-4660 | filecopy 4660-4690 | idle 4690-4743 | filecopy 4743-4773 |
+| idle 4773-4824 | filecopy 4824-4855 | idle 4855-4873 | editor 4873-4878 | idle 4878-4910 |
+| filecopy 4910-4940 | idle 4940-5119 | editor 5119-5124 | idle 5124-5475 | editor 5475-5480 |
+| idle 5480-5837 | editor 5837-5842 | idle 5842-6186 | editor 6186-6191 | idle 6191-6447 |
+| editor 6447-6452 |
+
+Results (ms):
+Process    Turnaround    Waiting   Response    Wake-up avg    Wake-up max
+compile          4660       2153          0              -              -
+encode           4262       2245        331              -              -
+filecopy         4840       4212        401            545           1198
+editor           6152       3311        870            272            875
+Average          4978       2980        401            391           1198
+
+Context switches:         20
+CPU utilization:          74.5 %
+Total time:               6452 ms
+Preemption races handled: 0
+
+CPU time from the kernel, system call 548 (ms):
+Process     Kernel user  Kernel system  Kernel total  Simulator running  CPU share
+compile            2221            279          2500               2507     52.2 %
+encode             1811            190          2000               2008     41.7 %
+filecopy            211             30           241                242      5.0 %
+editor               42              9            52                 51      1.1 %
