@@ -16,18 +16,18 @@ Speakers: **A**, **B** and **C**. Replace the letters with your names.
 | 6 | B | The main loop | 3:50 | 0:45 |
 | 7 | C | Round Robin | 4:35 | 0:55 |
 | 8 | C | The race condition | 5:30 | 1:10 |
-| 9 | A | Live demo | 6:40 | 1:10 |
-| 10 | B | Which quantum is best? | 7:50 | 0:45 |
-| 11 | C | Conclusion | 8:35 | 0:35 |
-| | | **End** | **9:10** | |
+| 9 | A | Demo: real processes, same order | 6:40 | 1:00 |
+| 10 | B | Which quantum is best? | 7:40 | 0:45 |
+| 11 | C | Conclusion | 8:25 | 0:35 |
+| | | **End** | **9:00** | |
 
 ## Before you record
 
 1. Build the program and check it: `make test`. The last line must be `All checks passed.`
-2. Open 3 terminals in the project folder, with a large font.
+2. Open 2 terminals in the project folder, with a large font.
 3. Open `rr_sim.c` in an editor that shows line numbers, for example `nano -l rr_sim.c`.
 4. Delete old results: `rm -f results.csv`
-5. Practice scene 9 once. The first 5 seconds are the most interesting part, and they go fast.
+5. Practice scene 9 once. The run takes only 5 seconds, so it goes fast.
 
 ---
 
@@ -136,9 +136,9 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 > All tests passed. One test makes this race happen on purpose. Here you see how many times our program handled it.
 
-## Scene 9: Live demo (Speaker A)
+## Scene 9: Demo: real processes, same order (Speaker A)
 
-**Do:** first start this in terminal 3. It shows errors until the simulator runs. That is normal.
+**Do:** first start this in terminal 2. It shows errors until the simulator runs. That is normal.
 
 ```bash
 watch -n 0.2 'ps -o pid,stat,comm --ppid $(pgrep -o rr_sim)'
@@ -147,26 +147,26 @@ watch -n 0.2 'ps -o pid,stat,comm --ppid $(pgrep -o rr_sim)'
 Then in terminal 1:
 
 ```bash
-taskset -c 0 ./rr_sim --mode=live
-```
-
-Then in terminal 2. Start it only **after** the simulator, or your lines will not arrive:
-
-```bash
-cat > /tmp/rr_input
+taskset -c 0 ./rr_sim | tee /tmp/run2.txt
 ```
 
 **Say:** (while the processes run)
 
-> This is live mode. Now filecopy writes a real file, and the editor waits for my keyboard.
->
-> On this side you see the real process states in Linux. R is running, T is stopped by our scheduler, and S is waiting for I/O.
+> I run the simulator again. On this side you see the real process states in Linux. R is running, T is stopped by our scheduler, and S is waiting for I/O.
 
-**Do:** type 9 short lines in terminal 2, and press Enter after each line.
+**Do:** compare this run with the run from scene 3. In terminal 1:
+
+```bash
+grep '^\[' /tmp/run.txt | cut -c11- > /tmp/a.txt
+grep '^\[' /tmp/run2.txt | cut -c11- > /tmp/b.txt
+diff /tmp/a.txt /tmp/b.txt && echo "Same order"
+```
 
 **Say:**
 
-> Each line that I type wakes up the editor. It uses the CPU for 5 milliseconds and waits again. After nine lines the editor exits, and the simulator prints the results.
+> Now I compare this run with our first run. I remove the times and keep only the events. The order is exactly the same.
+>
+> The waits of the editor are random, but the random numbers always start from the same seed. So each run has the same waits. The times can still change by a few milliseconds, because these are real processes. This makes it fair to compare different quantum values.
 
 ## Scene 10: Which quantum is best? (Speaker B)
 
