@@ -1,11 +1,10 @@
 #!/bin/bash
-# Automatic checks 1 to 8 from REQUIREMENTS.md, section 11.
+# Automatic checks 1 to 6 and 8 from REQUIREMENTS.md, section 11.
+# Check 7 tested live mode, which the program no longer has.
 # Exit code 0 means that all checks passed.
 
 cd "$(dirname "$0")" || exit 1
 
-FIFO=/tmp/rr_input
-IO_FILE=rr_sim_io.tmp
 BUILD="gcc -std=c11 -Wall -Wextra -O2"
 RUN="timeout 30 taskset -c 0"	# one core, and never wait forever
 OUT=$(mktemp -d)
@@ -39,16 +38,6 @@ no_process_left() {
 	return 1
 }
 
-nothing_left() { no_process_left && [ ! -e "$FIFO" ] && [ ! -e "$IO_FILE" ]; }
-
-wait_for_fifo() {
-	for _ in $(seq 50); do
-		[ -p "$FIFO" ] && return 0
-		sleep 0.1
-	done
-	return 1
-}
-
 if pgrep '^rr_sim' > /dev/null; then
 	echo "rr_sim is already running. Stop it first."
 	exit 1
@@ -69,15 +58,15 @@ for quantum in 20 100 500; do
 	check "2. quantum $quantum: exit code 0, 4 processes TERMINATED" \
 		sim_run "q$quantum" "$quantum"
 done
-check "5. nothing is left after a normal exit" nothing_left
+check "5. nothing is left after a normal exit" no_process_left
 
 # --- 3. Trend ---------------------------------------------------------
-s20=$(csv_value "$OUT/q20.csv" 10)
-s100=$(csv_value "$OUT/q100.csv" 10)
-s500=$(csv_value "$OUT/q500.csv" 10)
-d20=$(csv_value "$OUT/q20.csv" 8)
-d100=$(csv_value "$OUT/q100.csv" 8)
-d500=$(csv_value "$OUT/q500.csv" 8)
+s20=$(csv_value "$OUT/q20.csv" 9)
+s100=$(csv_value "$OUT/q100.csv" 9)
+s500=$(csv_value "$OUT/q500.csv" 9)
+d20=$(csv_value "$OUT/q20.csv" 7)
+d100=$(csv_value "$OUT/q100.csv" 7)
+d500=$(csv_value "$OUT/q500.csv" 7)
 check "3. context switches go down: $s20 > $s100 > $s500" \
 	is_true "$s20 > $s100 && $s100 > $s500"
 check "3. editor delay goes up: $d20 < $d100 < $d500 ms" \
@@ -85,21 +74,20 @@ check "3. editor delay goes up: $d20 < $d100 < $d500 ms" \
 
 # --- 4. Same seed, same result ----------------------------------------
 sim_run again 100
-w1=$(csv_value "$OUT/q100.csv" 6)
-w2=$(csv_value "$OUT/again.csv" 6)
+w1=$(csv_value "$OUT/q100.csv" 5)
+w2=$(csv_value "$OUT/again.csv" 5)
 check "4. same seed, waiting time within 5%: $w1 and $w2 ms" \
 	is_true "$w1 > 0 && $w2 >= $w1 * 0.95 && $w2 <= $w1 * 1.05"
 
-# --- 5. SIGINT: use live mode, because it has files to remove ---------
-$RUN ./rr_sim --mode=live > "$OUT/int" &
+# --- 5. SIGINT --------------------------------------------------------
+$RUN ./rr_sim > "$OUT/int" &
 job=$!
-wait_for_fifo
 sleep 1
 kill -INT "$(pgrep -o -x rr_sim)"
 wait "$job"
 code=$?
 check "5. SIGINT gives exit code 130 (got $code)" [ "$code" -eq 130 ]
-check "5. nothing is left after SIGINT" nothing_left
+check "5. nothing is left after SIGINT" no_process_left
 
 # --- 6. SIGKILL -------------------------------------------------------
 $RUN ./rr_sim > "$OUT/kill" &
@@ -109,19 +97,6 @@ children=$(pgrep -c -P "$(pgrep -o -x rr_sim)")
 kill -KILL "$(pgrep -o -x rr_sim)"
 wait "$job" 2> /dev/null
 check "6. no child stays alive after SIGKILL (had $children)" no_process_left
-
-# --- 7. Live mode -----------------------------------------------------
-$RUN ./rr_sim --mode=live > "$OUT/live" &
-job=$!
-wait_for_fifo
-timeout 10 bash -c "for i in 1 2 3 4 5 6 7 8 9; do echo \"line \$i\"; sleep 0.2; done > $FIFO"
-wait "$job"
-code=$?
-live_is_ok() {
-	[ "$code" -eq 0 ] && nothing_left &&
-		[ "$(grep -c -- '-> TERMINATED' "$OUT/live")" -eq 4 ]
-}
-check "7. live mode ends after 9 lines (exit code $code)" live_is_ok
 
 # --- 8. Preemption race -----------------------------------------------
 $BUILD -DTEST_PREEMPT_DELAY_MS=4 -DFILECOPY_BURST_MS=18 -o rr_sim_race rr_sim.c
