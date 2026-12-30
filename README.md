@@ -46,3 +46,9 @@ make test
 ```
 
 This runs the automatic checks from `REQUIREMENTS.md`, section 11. It takes about 30 seconds.
+
+## Presentation
+
+- `slides.pptx`: the slides, with the spoken text as speaker notes
+- `VIDEO_SCRIPT.md`: the script for the video, scene by scene
+- `visuals/`: the charts, and the data from the real runs
