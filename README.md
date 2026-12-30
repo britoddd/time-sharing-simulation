@@ -29,29 +29,15 @@ for q in 20 100 500; do taskset -c 0 ./rr_sim --quantum=$q --csv=results.csv; do
 
 A larger time slice gives fewer context switches, but the editor waits longer for the CPU.
 
-## Live demo
+## Watch the process states
 
-In live mode, `filecopy` writes a real file and `editor` waits for real keyboard input. Use 3 terminals with the same user.
+While the simulator runs, a second terminal can show the real states: `R` (running), `T` (stopped), `S` (waiting):
 
-1. Terminal 1, start the simulator:
+```bash
+watch -n 0.2 'ps -o pid,stat,comm --ppid $(pgrep -o rr_sim)'
+```
 
-   ```bash
-   taskset -c 0 ./rr_sim --mode=live
-   ```
-
-2. Terminal 2, type 9 lines. Each line wakes up the editor:
-
-   ```bash
-   cat > /tmp/rr_input
-   ```
-
-3. Terminal 3, watch the process states: `R` (running), `T` (stopped), `S` (waiting):
-
-   ```bash
-   watch -n 0.2 'ps -o pid,stat,comm --ppid $(pgrep -o rr_sim)'
-   ```
-
-The simulator ends after line 9. Press Ctrl+C in terminal 1 to stop it earlier.
+It shows errors until the simulator starts. Press Ctrl+C in the first terminal to stop the simulator early.
 
 ## Test
 
@@ -59,4 +45,4 @@ The simulator ends after line 9. Press Ctrl+C in terminal 1 to stop it earlier.
 make test
 ```
 
-This runs the automatic checks from `REQUIREMENTS.md`, section 11. It takes about 35 seconds.
+This runs the automatic checks from `REQUIREMENTS.md`, section 11. It takes about 30 seconds.
