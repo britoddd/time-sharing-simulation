@@ -16,18 +16,20 @@ Speakers: **A**, **B** and **C**. Replace the letters with your names.
 | 6 | B | The main loop | 3:50 | 0:45 |
 | 7 | C | Round Robin | 4:35 | 0:55 |
 | 8 | C | The race condition | 5:30 | 1:10 |
-| 9 | A | Demo: real processes, same order | 6:40 | 1:00 |
+| 9 | A | Demo: real processes, similar results | 6:40 | 1:00 |
 | 10 | B | Which quantum is best? | 7:40 | 0:45 |
-| 11 | C | Conclusion | 8:25 | 0:35 |
-| | | **End** | **9:00** | |
+| 11 | A | Our own system call | 8:25 | 1:35 |
+| 12 | C | Conclusion | 10:00 | 0:40 |
+| | | **End** | **10:40** | |
 
 ## Before you record
 
-1. Build the program and check it: `make test`. The last line must be `All checks passed.`
-2. Open 2 terminals in the project folder, with a large font.
-3. Open `rr_sim.c` in an editor that shows line numbers, for example `nano -l rr_sim.c`.
-4. Delete old results: `rm -f results.csv`
-5. Practice scene 9 once. The run takes only 5 seconds, so it goes fast.
+1. Start the VM with our kernel. `uname -r` must print `7.0.14-rr`. If not, restart and select it in the GRUB menu.
+2. Build the programs and check them: `make all test_syscall`, then `make test`. The last line must be `All checks passed.` Check 4 compares real times, so a short pause of the VM can make it fail. Close other programs and run it again.
+3. Open 2 terminals in the project folder, with a large font.
+4. Open `rr_sim.c` in an editor that shows line numbers, for example `nano -l rr_sim.c`.
+5. Delete old results: `rm -f results.csv`
+6. Practice scene 9 once. The run takes only 5 seconds, so it goes fast.
 
 ---
 
@@ -45,7 +47,7 @@ Speakers: **A**, **B** and **C**. Replace the letters with your names.
 
 ## Scene 2: Processes and states (Speaker A)
 
-**Do:** show `rr_sim.c` line 39 (`CONFIG`), then line 66 (`enum state`).
+**Do:** show `rr_sim.c` line 41 (`CONFIG`), then line 75 (`enum state`).
 
 **Say:**
 
@@ -74,7 +76,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 4: The child process (Speaker B)
 
-**Do:** show line 323 (`run_child`). Point at `raise(SIGSTOP)`, `cpu_burst` and `SIGUSR1`.
+**Do:** show line 336 (`run_child`). Point at `raise(SIGSTOP)`, `cpu_burst` and `SIGUSR1`.
 
 **Say:**
 
@@ -86,7 +88,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 5: Signals (Speaker B)
 
-**Do:** show line 199 (`on_sigint` and the other handlers).
+**Do:** show line 212 (`on_sigint` and the other handlers).
 
 **Say:**
 
@@ -96,7 +98,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 6: The main loop (Speaker B)
 
-**Do:** show line 631 (`run_scheduler`). Point at `sigsuspend`, the four `if` blocks, then `dispatch_next`.
+**Do:** show line 701 (`run_scheduler`). Point at `sigsuspend`, the four `if` blocks, then `dispatch_next`.
 
 **Say:**
 
@@ -108,7 +110,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 7: Round Robin (Speaker C)
 
-**Do:** show line 121 (the queue), line 604 (`handle_tick`), then line 459 (`dispatch_next`).
+**Do:** show line 128 (the queue), line 674 (`handle_tick`), then line 506 (`dispatch_next`).
 
 **Say:**
 
@@ -120,7 +122,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 8: The race condition (Speaker C)
 
-**Do:** in terminal 1, start `make test`. It runs for about 30 seconds. While it runs, show line 504 (`preempt_running`). Point at `SIGSTOP`, `waitpid` and `take_pending_sigusr1`.
+**Do:** in terminal 1, start `make test`. It runs for about 30 seconds. While it runs, show line 582 (`preempt_running`). Point at `SIGSTOP`, `wait_for_child` and `take_pending_sigusr1`.
 
 **Say:**
 
@@ -136,7 +138,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 > All tests passed. One test makes this race happen on purpose. Here you see how many times our program handled it.
 
-## Scene 9: Demo: real processes, same order (Speaker A)
+## Scene 9: Demo: real processes, similar results (Speaker A)
 
 **Do:** first start this in terminal 2. It shows errors until the simulator runs. That is normal.
 
@@ -157,16 +159,16 @@ taskset -c 0 ./rr_sim | tee /tmp/run2.txt
 **Do:** compare this run with the run from scene 3. In terminal 1:
 
 ```bash
-grep '^\[' /tmp/run.txt | cut -c11- > /tmp/a.txt
-grep '^\[' /tmp/run2.txt | cut -c11- > /tmp/b.txt
-diff /tmp/a.txt /tmp/b.txt && echo "Same order"
+grep -hE 'Turnaround|^Average|^Context' /tmp/run.txt /tmp/run2.txt
 ```
+
+Each run prints its averages and its number of context switches.
 
 **Say:**
 
-> Now I compare this run with our first run. I remove the times and keep only the events. The order is exactly the same.
+> Now I compare this run with our first run. The averages and the number of context switches are close, but not exactly the same.
 >
-> The waits of the editor are random, but the random numbers always start from the same seed. So each run has the same waits. The times can still change by a few milliseconds, because these are real processes. This makes it fair to compare different quantum values.
+> The waits of the editor are random, but the random numbers always start from the same seed. So each run plans the same waits. The times still change by some milliseconds, because these are real processes, and sometimes this changes the order of two events. But the results stay close, so it is fair to compare different quantum values.
 
 ## Scene 10: Which quantum is best? (Speaker B)
 
@@ -189,12 +191,47 @@ Then show `visuals/3_compare_time_slices.png`, and `visuals/4_trade_off.png` for
 >
 > So there is no perfect value. A short quantum is good for interactive programs. A long quantum has less overhead.
 
-## Scene 11: Conclusion (Speaker C)
+## Scene 11: Our own system call (Speaker A)
+
+**Do:** show `kernel/get_cpu_time.patch` line 13 (`SYSCALL_DEFINE3`). Point at `rcu_read_lock`, `get_task_struct` and `put_user`.
+
+**Say:**
+
+> We also changed the Linux kernel. We added a new system call, get CPU time, with the number 548. It reports how much CPU time a process used.
+>
+> A program calls this number, and the kernel finds our function in its system call table. The function finds the process and reads its CPU time. RCU and get task struct keep the process data valid while we use it. Put user copies the result to the program. It checks the address first, so a bad pointer gives an error and not a kernel crash.
+
+**Do:** in terminal 1:
+
+```bash
+uname -r
+./test_syscall
+```
+
+**Say:**
+
+> This is our own kernel, and all tests of the system call pass.
+
+**Do:** show `rr_sim.c` line 555 (`wait_for_child`), then the last table of the first run:
+
+```bash
+tail -6 /tmp/run.txt
+```
+
+**Say:**
+
+> Our simulator uses it when a child exits. It must read the time before it calls waitpid, because after that the process does not exist any more.
+>
+> Here is the result. The kernel measured about 2500 milliseconds for compile. That is the value in our configuration, and it is very close to the time that our simulator measured.
+>
+> Linux already gives this information in other ways, for example in the proc folder. We made our own system call to learn how the kernel works.
+
+## Scene 12: Conclusion (Speaker C)
 
 **Do:** show `visuals/2_full_run.png`, or your faces.
 
 **Say:**
 
-> To summarize: we used a timer to measure the time slice, and signals to stop and continue real processes. We also learned that the correct order of these steps is very important, because signals can arrive at any moment.
+> To summarize: we used a timer to measure the time slice, and signals to stop and continue real processes. We also learned that the correct order of these steps is very important, because signals can arrive at any moment. And we added our own system call to the kernel.
 >
 > Linux still does the real scheduling. Our program only decides which of its children is allowed to run. Thank you for watching.
