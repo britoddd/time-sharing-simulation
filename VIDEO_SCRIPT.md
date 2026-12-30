@@ -62,13 +62,15 @@ taskset -c 0 ./rr_sim | tee /tmp/run.txt
 head -12 /tmp/run.txt
 ```
 
+For the last paragraph, show `visuals/1_first_second.png`.
+
 **Say:**
 
 > Let us run it. Taskset keeps everything on one CPU core. The time slice, also called the quantum, is 100 milliseconds.
 >
 > Look at the first lines. Compile starts at zero. At 100 milliseconds its time is over, and filecopy gets the CPU. At 130, filecopy starts its I/O, so compile continues immediately. The CPU does not wait for the disk.
 >
-> At 180, filecopy is ready again, but it runs only at 230. In our Round Robin, only the timer can take the CPU away. These 50 milliseconds are called the wake-up delay.
+> At 180, filecopy is ready again, but it runs only at 230. In our Round Robin, only the timer can take the CPU away. This wait of about 50 milliseconds is called the wake-up delay.
 
 ## Scene 4: The child process (Speaker B)
 
@@ -177,17 +179,19 @@ cut -d, -f2,8,10 results.csv
 
 This takes about 15 seconds. You can cut this wait from the video.
 
+Then show `visuals/3_compare_time_slices.png`, and `visuals/4_trade_off.png` for the second paragraph.
+
 **Say:**
 
 > Finally, we compare three quantum values. The columns are the quantum, the average delay of the editor, and the number of context switches.
 >
-> With 20 milliseconds, the editor waits only about 32 milliseconds, but there are 232 context switches. With 500 milliseconds, there are only 22 switches, but the editor waits about 265 milliseconds. A user would notice that.
+> With 20 milliseconds, the editor waits only about 33 milliseconds, but there are 232 context switches. With 500 milliseconds, there are only 22 switches, but the editor waits about 265 milliseconds. A user would notice that.
 >
 > So there is no perfect value. A short quantum is good for interactive programs. A long quantum has less overhead.
 
 ## Scene 11: Conclusion (Speaker C)
 
-**Do:** show the Gantt chart at the end of `/tmp/run.txt`, or your faces.
+**Do:** show `visuals/2_full_run.png`, or your faces.
 
 **Say:**
 
