@@ -45,7 +45,7 @@ Speakers: **A**, **B** and **C**. Replace the letters with your names.
 
 ## Scene 2: Processes and states (Speaker A)
 
-**Do:** show `rr_sim.c` line 45 (`CONFIG`), then line 82 (`enum state`).
+**Do:** show `rr_sim.c` line 39 (`CONFIG`), then line 66 (`enum state`).
 
 **Say:**
 
@@ -74,7 +74,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 4: The child process (Speaker B)
 
-**Do:** show line 385 (`run_child`). Point at `raise(SIGSTOP)`, `cpu_burst` and `SIGUSR1`.
+**Do:** show line 323 (`run_child`). Point at `raise(SIGSTOP)`, `cpu_burst` and `SIGUSR1`.
 
 **Say:**
 
@@ -86,7 +86,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 5: Signals (Speaker B)
 
-**Do:** show line 221 (`on_sigint` and the other handlers).
+**Do:** show line 199 (`on_sigint` and the other handlers).
 
 **Say:**
 
@@ -96,7 +96,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 6: The main loop (Speaker B)
 
-**Do:** show line 716 (`run_scheduler`). Point at `sigsuspend`, the four `if` blocks, then `dispatch_next`.
+**Do:** show line 631 (`run_scheduler`). Point at `sigsuspend`, the four `if` blocks, then `dispatch_next`.
 
 **Say:**
 
@@ -108,7 +108,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 7: Round Robin (Speaker C)
 
-**Do:** show line 137 (the queue), line 689 (`handle_tick`), then line 544 (`dispatch_next`).
+**Do:** show line 121 (the queue), line 604 (`handle_tick`), then line 459 (`dispatch_next`).
 
 **Say:**
 
@@ -120,7 +120,7 @@ For the last paragraph, show `visuals/1_first_second.png`.
 
 ## Scene 8: The race condition (Speaker C)
 
-**Do:** in terminal 1, start `make test`. It runs for about 35 seconds. While it runs, show line 589 (`preempt_running`). Point at `SIGSTOP`, `waitpid` and `take_pending_sigusr1`.
+**Do:** in terminal 1, start `make test`. It runs for about 30 seconds. While it runs, show line 504 (`preempt_running`). Point at `SIGSTOP`, `waitpid` and `take_pending_sigusr1`.
 
 **Say:**
 
@@ -174,7 +174,7 @@ diff /tmp/a.txt /tmp/b.txt && echo "Same order"
 
 ```bash
 for q in 20 100 500; do taskset -c 0 ./rr_sim --quantum=$q --csv=results.csv > /dev/null; done
-cut -d, -f2,8,10 results.csv
+cut -d, -f1,7,9 results.csv
 ```
 
 This takes about 15 seconds. You can cut this wait from the video.
