@@ -1,6 +1,5 @@
 #!/bin/bash
-# Automatic checks 1 to 6 and 8 from REQUIREMENTS.md, section 11.
-# Check 7 tested live mode, which the program no longer has.
+# Automatic checks 1 to 7 from REQUIREMENTS.md, section 11.
 # Exit code 0 means that all checks passed.
 
 cd "$(dirname "$0")" || exit 1
@@ -98,18 +97,18 @@ kill -KILL "$(pgrep -o -x rr_sim)"
 wait "$job" 2> /dev/null
 check "6. no child stays alive after SIGKILL (had $children)" no_process_left
 
-# --- 8. Preemption race -----------------------------------------------
+# --- 7. Preemption race -----------------------------------------------
 $BUILD -DTEST_PREEMPT_DELAY_MS=4 -DFILECOPY_BURST_MS=18 -o rr_sim_race rr_sim.c
 $RUN ./rr_sim_race --quantum=20 > "$OUT/race"
 code=$?
 races=$(awk '/races handled/ { print $NF }' "$OUT/race")
-check "8. race test ends without a hang (exit code $code)" [ "$code" -eq 0 ]
-check "8. races handled: ${races:-0}" [ "${races:-0}" -gt 0 ]
+check "7. race test ends without a hang (exit code $code)" [ "$code" -eq 0 ]
+check "7. races handled: ${races:-0}" [ "${races:-0}" -gt 0 ]
 normal_has_no_delay() {
 	! gcc -std=c11 -E rr_sim.c |
 		sed -n '/^static void preempt_running/,/^}/p' | grep -q sleep_ms
 }
-check "8. the normal build does not contain the delay" normal_has_no_delay
+check "7. the normal build does not contain the delay" normal_has_no_delay
 
 echo
 if [ "$failed" -eq 0 ]; then

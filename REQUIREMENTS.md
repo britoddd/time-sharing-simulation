@@ -17,7 +17,7 @@ One parent process is the scheduler. It creates child processes with `fork()` an
 | `rr_sim.c` | The full program in one C file |
 | `Makefile` | Targets: `all`, `clean`, `test` |
 | `test.sh` | The automatic checks from section 11 |
-| `README.md` | Short: how to build, run, and do the live demo |
+| `README.md` | Short: how to build, run, and test |
 
 - Language: C11 with `#define _GNU_SOURCE`. Not C++. No external libraries.
 - Build: `gcc -std=c11 -Wall -Wextra -O2 -o rr_sim rr_sim.c` with **zero warnings**.
@@ -49,7 +49,6 @@ Keep these values in **one config array** at the top of the file.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--mode=sim\|live` | `sim` | How children wait (section 8) |
 | `--quantum=MS` | `100` | Time slice. Must be a positive multiple of the tick |
 | `--tick=MS` | `10` | Timer period |
 | `--seed=N` | `42` | Seed for the random waits |
@@ -110,27 +109,19 @@ A child can send `SIGUSR1` at the same moment that the parent decides to preempt
 
 ### Cleanup
 
-On every exit path: kill and reap all children, and remove the FIFO and the temporary files. Check the return value of each system call that can fail.
+On every exit path: kill and reap all children. Check the return value of each system call that can fail.
 
-## 8. Modes
+## 8. I/O waits
 
-Only the **wait** changes. The processes and CPU bursts are the same in both modes.
+The I/O is simulated. The child sleeps with `nanosleep()`, so it does not need the CPU. The length comes from the table in section 4.
 
-| Process | `sim` | `live` |
-| --- | --- | --- |
-| `filecopy` | `nanosleep()` | Write 1 MB to a temporary file, then `fsync()` |
-| `editor` | `nanosleep()`, random length | `read()` one line from the FIFO `/tmp/rr_input` |
-
-- `sim`: use `rand_r()` with `seed + process index`, so each run has the same waits.
-- `live`, file: create it in the **current directory**, not in `/tmp`. On some systems `/tmp` is in RAM, and then `fsync()` does no disk work.
-- `live`, FIFO: remove an old FIFO first, then use `mkfifo()`. Open it once with `O_RDWR` and keep it open during the full run, because typed data is lost when the last file descriptor closes. Read **one byte at a time** until `\n`, so that fast typing does not lose lines.
-- `live`: at the start, tell the user to run `cat > /tmp/rr_input` in a second terminal, and that the editor needs 9 lines to finish.
+Use `rand_r()` with `seed + process index` for the random waits, so each run has the same waits.
 
 ## 9. Output
 
 Use `CLOCK_MONOTONIC`, in ms since the start. Print only from the main loop.
 
-**Live log**, one line for each state change:
+**Event log**, printed during the run, one line for each state change:
 
 ```text
 [   0 ms] ARRIVE    compile   NEW -> READY
@@ -157,12 +148,12 @@ Also print the number of context switches (dispatches of a different process tha
 CSV header:
 
 ```text
-mode,quantum_ms,tick_ms,seed,avg_turnaround_ms,avg_waiting_ms,avg_response_ms,editor_delay_avg_ms,editor_delay_max_ms,context_switches,cpu_util_pct,total_ms
+quantum_ms,tick_ms,seed,avg_turnaround_ms,avg_waiting_ms,avg_response_ms,editor_delay_avg_ms,editor_delay_max_ms,context_switches,cpu_util_pct,total_ms
 ```
 
 ## 10. Reference results
 
-A prototype gave these results with `sim` mode, 10 ms tick, seed 42, on one CPU core. Your numbers can be a little different, but the **trend** must be the same.
+A prototype gave these results with a 10 ms tick, seed 42, on one CPU core. Your numbers can be a little different, but the **trend** must be the same.
 
 | Quantum | Editor delay, avg / max | Avg waiting | Avg response | Context switches |
 | --- | --- | --- | --- | --- |
@@ -174,17 +165,16 @@ A larger quantum gives fewer context switches, but the editor becomes slower.
 
 ## 11. Acceptance checks
 
-Run all measurements on one core: `taskset -c 0 ./rr_sim ...`. `test.sh` must do checks 1 to 8 automatically, with a `timeout` on each run, and print PASS or FAIL for each check.
+Run all measurements on one core: `taskset -c 0 ./rr_sim ...`. `test.sh` must do checks 1 to 7 automatically, with a `timeout` on each run, and print PASS or FAIL for each check.
 
 1. The build has zero warnings.
-2. `sim` mode with quantum 20, 100 and 500 ends by itself with exit code 0, and all 4 processes are TERMINATED.
+2. A run with quantum 20, 100 and 500 ends by itself with exit code 0, and all 4 processes are TERMINATED.
 3. From quantum 20 to 100 to 500, context switches go down and the average editor delay goes up.
 4. Two runs with the same seed and quantum give average waiting times within 5% of each other.
-5. After a normal exit and after `SIGINT`, no `rr_sim` process, FIFO, or temporary file is left. `SIGINT` gives exit code 130.
+5. After a normal exit and after `SIGINT`, no `rr_sim` process is left. `SIGINT` gives exit code 130.
 6. If the parent is killed with `SIGKILL`, no child stays alive.
-7. `live` mode ends correctly when the script writes 9 lines to the FIFO.
-8. **Race test:** build a test version with `-DTEST_PREEMPT_DELAY_MS=4` (a sleep just before the preemption `SIGSTOP`) and `-DFILECOPY_BURST_MS=18`. Run it with `--quantum=20`. It must end without a hang. Print how many times the race was handled. The count must be more than 0. The normal build must not contain the delay.
-9. Manual check for the video: while the program runs, `ps` shows the states `R` (running), `T` (stopped) and `S` (waiting):
+7. **Race test:** build a test version with `-DTEST_PREEMPT_DELAY_MS=4` (a sleep just before the preemption `SIGSTOP`) and `-DFILECOPY_BURST_MS=18`. Run it with `--quantum=20`. It must end without a hang. Print how many times the race was handled. The count must be more than 0. The normal build must not contain the delay.
+8. Manual check for the video: while the program runs, `ps` shows the states `R` (running), `T` (stopped) and `S` (waiting):
 
 ```bash
 watch -n 0.2 'ps -o pid,stat,comm --ppid $(pgrep -o rr_sim)'
@@ -196,7 +186,6 @@ watch -n 0.2 'ps -o pid,stat,comm --ppid $(pgrep -o rr_sim)'
 2. Timer, ready queue, and RR for the CPU-bound processes.
 3. `SIGUSR1`, WAITING state, and the preemption race rule.
 4. Metrics, Gantt chart, and CSV.
-5. `live` mode.
-6. `test.sh`, then `README.md`.
+5. `test.sh`, then `README.md`.
 
 Run the program after each step. At the end, run `make test` and show the real output.

@@ -229,7 +229,7 @@ Start the Ubuntu kernel from the GRUB menu ("Advanced options for Ubuntu"), or r
 
 Then check these:
 
-9. `taskset -c 0 ./rr_sim --mode=sim --quantum=100` shows the kernel table. The prototype gave these results:
+9. `taskset -c 0 ./rr_sim --quantum=100` shows the kernel table. The prototype gave these results:
 
 | Process | CPU burst total in the config | Kernel total | Simulator running |
 | --- | --- | --- | --- |
